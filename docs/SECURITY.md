@@ -111,6 +111,8 @@ gcloud run services update project-go-forward \
 
 `PII_ENCRYPTION_KEY` (Secret Manager) powers symmetric encryption for the most sensitive fields at rest. Coverage of that key across the full Deal/Customer model should be audited — grep for usages.
 
+> Status 2026-12-01 (COD-275): the secret `pii-encryption-key` exists in Secret Manager, but the live revision (`project-go-forward-00692-niw`) has no `PII_ENCRYPTION_KEY` env mapping and Secret Manager shows no read of it in 90 days. Do not rotate, disable or move it until the read-only audit in COD-275 shows what, if anything, is encrypted with it.
+
 ## 4. Transport security
 
 - **HTTPS-only**: Cloud Run enforces TLS; HTTP redirects to HTTPS (301).

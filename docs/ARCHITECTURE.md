@@ -84,7 +84,7 @@ Names only — values are in Cloud Run config.
 | `ALLOWED_ORIGINS` | CORS allowlist | plaintext env |
 | `GCS_DOCUMENTS_BUCKET` | PDF output bucket (`tho-secure-documents`) | plaintext env |
 | `RESEND_API_KEY` | Transactional email | Secret Manager target: `resend-api-key`; admin-only `/healthz/detailed` reports `dependencies.email` |
-| `PII_ENCRYPTION_KEY` | Field-level encryption | ✓ Secret Manager |
+| `PII_ENCRYPTION_KEY` | Field-level encryption | Secret Manager secret `pii-encryption-key` exists; not mapped in live revision 00692 as of 2026-12-01 (see COD-275) |
 | `N8N_API_TOKEN` | n8n webhook auth | **currently plaintext — rotate + move to Secret Manager** |
 | `THO_API_KEY` | External API v1 auth | **currently plaintext — rotate + move to Secret Manager** |
 
