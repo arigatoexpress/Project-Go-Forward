@@ -1,0 +1,87 @@
+name: Document Center synthetic
+
+# Daily Full New Home packet check in test mode. It does not deploy, send
+# email or SMS, call DocuSeal, or write Firestore, Storage, or Secret Manager.
+#
+# 6:30 AM America/Denver. GitHub cron is UTC only: "30 13 * * *" is 13:30 UTC,
+# which is 6:30 AM MST (standard time) and 7:30 AM MDT (daylight time).
+# The clock time shifts one hour later during US daylight saving.
+
+on:
+  schedule:
+    - cron: '30 13 * * *'
+  workflow_dispatch:
+    inputs:
+      bigquery_logwatch:
+        description: 'Insert the summary into BigQuery tho_logwatch. Leave off. No Actions credential exists for that dataset.'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  doccenter-synthetic:
+    name: Fake Full New Home packet
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run Document Center synthetic
+        env:
+          PYTHONPATH: .
+          # Same isolation the pytest suite forces in tests/conftest.py.
+          THO_DISABLE_GCS_UPLOADS: "1"
+          THO_DISABLE_DRIVE_MIRRORING: "1"
+          FIRESTORE_EMULATOR_HOST: localhost:8085
+          GOOGLE_CLOUD_PROJECT: tho-test-local
+          GCP_PROJECT_ID: tho-test-local
+        run: python scripts/doccenter_synthetic.py --summary-file "$RUNNER_TEMP/doccenter_synthetic.json"
+
+      - name: Publish job summary
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          destination = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          source = Path(os.environ["RUNNER_TEMP"]) / "doccenter_synthetic.json"
+          lines = ["## Document Center synthetic", ""]
+          if not source.is_file():
+              lines.append("No summary was emitted. See the job log.")
+              destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
+              raise SystemExit(0)
+          payload = json.loads(source.read_text(encoding="utf-8"))
+          kept = {
+              "check_name": payload.get("check_name"),
+              "status": payload.get("status"),
+              "duration_seconds": payload.get("duration_seconds"),
+              "forms_checked": payload.get("forms_checked"),
+              "failure_reason": payload.get("failure_reason"),
+          }
+          line = json.dumps(kept, separators=(",", ":"), sort_keys=True)
+          lines.append("```json")
+          lines.append(line)
+          lines.append("```")
+          destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          print(line)
+          PY
+
+      - name: BigQuery tho_logwatch insert (disabled)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.bigquery_logwatch }}
+        run: |
+          echo "tho_logwatch insert is not enabled."
+          echo "This repository has no GitHub Actions credential or workflow that writes dataset tho_logwatch."
+          echo "Owner steps are in docs/RUNBOOK.md under Document Center synthetic."
+          exit 1
