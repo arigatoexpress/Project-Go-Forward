@@ -37,6 +37,48 @@ Related: [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md) ·
 [leads-bigquery-sync.md](runbooks/leads-bigquery-sync.md) ·
 [ON_CALL.md](ON_CALL.md).
 
+## Document Center synthetic
+
+A daily GitHub Actions job (`.github/workflows/doccenter-synthetic.yml`) builds
+one fake Full New Home deal and generates the `full_closing_new` packet. The
+buyer is **Test Synthetic**, the SSN is the all-zero test value `000-00-0000`,
+and the address is `100 Synthetic Lane, Notown, TX`. Placeholder markers such
+as "sample" or a serial of `12345678` still fail the document pre-check; this
+fixture is built to pass that gate.
+
+The check covers deal intake (`Deal` + `validate_for_documents`), form fill
+(`to_document_data`), the document pre-check (required fields and placeholder
+gate), and packet generation. It asserts every form in the resolved Full New
+Home set is produced, each PDF parses, key fields are filled, and the merged
+page count matches the parts. Used-home-only forms and duplicate editions stay
+out of this new-home packet.
+
+It does not send email or SMS, call DocuSeal, or write Firestore, Cloud
+Storage, Drive, or Secret Manager. It reuses the pytest isolation switches
+(`THO_DISABLE_GCS_UPLOADS`, `THO_DISABLE_DRIVE_MIRRORING`,
+`FIRESTORE_EMULATOR_HOST=localhost`) and refuses to start when the process is
+on Cloud Run or a project id is `tho-ai-agent` or `sapphire-479610`. Generated
+PDFs contain only that fake deal and are deleted at the end of the run. The
+workflow does not upload them.
+
+```bash
+python scripts/doccenter_synthetic.py
+python -m pytest tests/test_doccenter_synthetic.py -q
+```
+
+Stdout is one JSON line: `check_name=doccenter_synthetic`, `status` PASS or
+FAIL, `duration_seconds`, `forms_checked`, and `failure_reason`. The scheduled
+job runs at 13:30 UTC (6:30 AM MST, 7:30 AM MDT). A failure is in the job log
+and the Actions job summary.
+
+BigQuery `tho_logwatch` is not wired. This repo writes leads to `tho_analytics`
+from a Cloud Run job, not from Actions, and no Actions credential can insert
+into `tho_logwatch`. The workflow has a dispatch input `bigquery_logwatch`
+that defaults off and exits without writing if turned on. To enable it the
+owner would need a `tho_logwatch` dataset and table, a service account limited
+to that table, Workload Identity Federation for GitHub Actions, and a reviewed
+change to this workflow. Do not add a JSON key.
+
 ## Operator safety
 
 > **Owner-gated.** Read-only inspection is fine. Do not apply these commands
