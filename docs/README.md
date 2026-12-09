@@ -34,6 +34,7 @@ guides such as staff sign-in and adding home photos.
 - [DNS_CUTOVER_RUNBOOK.md](DNS_CUTOVER_RUNBOOK.md) — completed 2026-06-14 cutover; rollback / re-cutover reference
 - [runbooks/dns-rollback.md](runbooks/dns-rollback.md) — two-record DNS revert (owner / Mark only)
 - [runbooks/leads-bigquery-sync.md](runbooks/leads-bigquery-sync.md) — daily leads → BigQuery job
+- [RUNBOOK.md](RUNBOOK.md) (Document Center synthetic) — daily fake Full New Home packet; no sends and no production writes
 - [resend_dns_records.md](resend_dns_records.md) — Resend DNS; confirm verified state in the dashboard
 - [INTEGRATION_GCP_ACTIVATION.md](INTEGRATION_GCP_ACTIVATION.md) — inventory unfreeze + Notion bridge (gated)
 - [THO_INVENTORY_CATALOG_OPERATIONS.md](THO_INVENTORY_CATALOG_OPERATIONS.md) — current inventory / catalog operations
