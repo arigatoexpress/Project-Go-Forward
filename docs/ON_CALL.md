@@ -7,6 +7,7 @@
 - `docs/RUNBOOK.md` — rollback, incident triage, secret rotation, operator safety
 - `docs/runbooks/dns-rollback.md` — two-record DNS revert (owner / Mark only)
 - `docs/runbooks/leads-bigquery-sync.md` — daily leads → BigQuery job
+- `docs/RUNBOOK.md` (Document Center synthetic) — daily fake Full New Home packet
 - `docs/SLO.md` — targets, error budgets, restore checklists
 - `docs/FIRESTORE_RESTORE_RUNBOOK.md` — database recovery
 - `docs/READ_TIMEOUTS.md` — timeout values and why they matter
