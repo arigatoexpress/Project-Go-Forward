@@ -5,8 +5,11 @@ and `tho_analytics.lead_sla_daily`.
 
 ## Design guarantees
 
-- **Zero PII:** Fails closed if any row carries `name`, `email`, `phone`, `ssn`,
-  `address`, `message`, `notes`, `client_ip`, or staff attribution fields.
+- **Zero PII:** Fails closed if any field, including a nested field, is named
+  `name`, `email`, `phone`, `ssn`, `address`, `message`, `notes`, `client_ip`,
+  or a staff attribution field, or if a value matches an email, phone, or SSN.
+  `week_start_mt`, `checked_at`, and the generated timestamp must be dates or
+  timestamps. The BigQuery read lists those aggregate columns explicitly.
 - **No silent `NULL -> 0` coercion:** Unpopulated metrics (`contracts`, `ad_cost_usd`,
   `first_contact_min_p50` when uncontacted) render as `—`.
 - **Three-state SLA & freshness check:** Marks mirror ages `> 30h` or empty SLA
