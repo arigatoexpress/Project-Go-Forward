@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from ops.kpi_digest.render_weekly_kpi_digest import main, render_digest
+from ops.kpi_digest.render_weekly_kpi_digest import fetch_from_bigquery, main, render_digest
 
 
 def _sample_weekly() -> list[dict]:
@@ -119,3 +119,134 @@ def test_cli_fixture_roundtrip(tmp_path: Path, capsys: pytest.CaptureFixture[str
     captured = capsys.readouterr().out
     assert "`OK`" in captured
     assert "`2026-12-07`" in captured
+
+
+@pytest.mark.parametrize("pii_key", ["Email", "  PHONE  ", "Buyer_SSN", "Address"])
+def test_rejects_pii_key_case_and_whitespace_variants(pii_key: str) -> None:
+    weekly = _sample_weekly()
+    weekly[0][pii_key] = "redacted"
+    with pytest.raises(ValueError, match="forbidden PII key"):
+        render_digest(weekly, _sample_sla(), generated_at="2026-12-14T15:50:00Z")
+
+
+def test_rejects_nested_pii_keys_without_echoing_values() -> None:
+    weekly = _sample_weekly()
+    weekly[0]["meta"] = {"email": "jane@example.com", "ssn": "123-45-6789"}
+    with pytest.raises(ValueError, match="forbidden PII key") as exc:
+        render_digest(weekly, _sample_sla(), generated_at="2026-12-14T15:50:00Z")
+    assert "jane@example.com" not in str(exc.value)
+    assert "123-45-6789" not in str(exc.value)
+
+
+def test_rejects_free_text_in_date_fields_without_echoing_values() -> None:
+    sla = _sample_sla()
+    sla[0]["checked_at"] = "Jane Doe jane@example.com 555-010-0199 123-45-6789"
+    with pytest.raises(ValueError, match="forbidden PII value") as exc:
+        render_digest(_sample_weekly(), sla, generated_at="2026-12-14T15:50:00Z")
+    message = str(exc.value)
+    assert "jane@example.com" not in message
+    assert "555-010-0199" not in message
+    assert "123-45-6789" not in message
+    assert "Jane Doe" not in message
+
+    weekly = _sample_weekly()
+    weekly[0]["week_start_mt"] = {"email": "jane@example.com"}
+    with pytest.raises(ValueError, match="forbidden PII key") as nested:
+        render_digest(weekly, _sample_sla(), generated_at="2026-12-14T15:50:00Z")
+    assert "jane@example.com" not in str(nested.value)
+
+
+def test_rejects_pii_shaped_free_text_columns_without_echoing_values() -> None:
+    weekly = _sample_weekly()
+    weekly[0]["comments"] = "Call Jane Doe at 555-010-0199 or jane@example.com"
+    with pytest.raises(ValueError, match="forbidden PII value") as exc:
+        render_digest(weekly, _sample_sla(), generated_at="2026-12-14T15:50:00Z")
+    assert "jane@example.com" not in str(exc.value)
+    assert "555-010-0199" not in str(exc.value)
+
+
+def test_unparsed_metric_error_does_not_echo_the_cell() -> None:
+    weekly = _sample_weekly()
+    weekly[0]["leads"] = "not-a-number"
+    with pytest.raises(ValueError, match="metric is not a number") as exc:
+        render_digest(weekly, _sample_sla(), generated_at="2026-12-14T15:50:00Z")
+    assert "not-a-number" not in str(exc.value)
+
+
+def test_rejects_name_only_date_field_without_echoing_it() -> None:
+    sla = _sample_sla()
+    sla[0]["checked_at"] = "Jane Doe"
+    with pytest.raises(ValueError, match="must be a date or timestamp") as exc:
+        render_digest(_sample_weekly(), sla, generated_at="2026-12-14T15:50:00Z")
+    assert "Jane Doe" not in str(exc.value)
+
+    weekly = _sample_weekly()
+    weekly[0]["week_start_mt"] = {"note": "Jane Doe"}
+    with pytest.raises(ValueError, match="must be a date or timestamp") as nested:
+        render_digest(weekly, _sample_sla(), generated_at="2026-12-14T15:50:00Z")
+    assert "Jane Doe" not in str(nested.value)
+
+
+def test_name_only_free_text_column_is_not_rendered() -> None:
+    weekly = _sample_weekly()
+    weekly[0]["comments"] = "Jane Doe"
+    md = render_digest(weekly, _sample_sla(), generated_at="2026-12-14T15:50:00Z")
+    assert "Jane Doe" not in md
+
+
+def test_accepts_bigquery_timestamp_shapes() -> None:
+    sla = _sample_sla()
+    sla[0]["checked_at"] = "2026-12-14 13:45:08.123456"
+    md = render_digest(_sample_weekly(), sla, generated_at="2026-12-14T15:50:00Z")
+    assert "`2026-12-14 13:45:08.123456`" in md
+
+
+def test_bq_selects_explicit_columns_without_shell(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_check_output(cmd, **kwargs):
+        assert isinstance(cmd, list)
+        assert kwargs.get("shell") in (None, False)
+        calls.append(cmd)
+        return "[]"
+
+    monkeypatch.setattr(
+        "ops.kpi_digest.render_weekly_kpi_digest.subprocess.check_output",
+        fake_check_output,
+    )
+    weekly, sla = fetch_from_bigquery(
+        billing_project="tho-ai-agent",
+        source_project="tho-ai-agent",
+        dataset="tho_analytics",
+        weeks=8,
+        sla_limit=7,
+    )
+    assert weekly == []
+    assert sla == []
+    assert len(calls) == 2
+    sqls = [cmd[-1] for cmd in calls]
+    assert all(isinstance(cmd, list) and cmd[0] == "bq" and cmd[1] == "query" for cmd in calls)
+    assert all("SELECT *" not in sql for sql in sqls)
+    assert any("v_kpi_weekly" in sql and "week_start_mt" in sql for sql in sqls)
+    assert any("lead_sla_daily" in sql and "checked_at" in sql for sql in sqls)
+    assert all("email" not in sql.lower() for sql in sqls)
+
+
+def test_bq_rejects_identifier_injection_before_subprocess(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*_args, **_kwargs):
+        raise AssertionError("bq should not be invoked")
+
+    monkeypatch.setattr(
+        "ops.kpi_digest.render_weekly_kpi_digest.subprocess.check_output",
+        fail,
+    )
+    with pytest.raises(ValueError, match="Invalid"):
+        fetch_from_bigquery(
+            billing_project="tho-ai-agent`; DROP TABLE leads",
+            source_project="tho-ai-agent",
+            dataset="tho_analytics",
+            weeks=1,
+            sla_limit=1,
+        )

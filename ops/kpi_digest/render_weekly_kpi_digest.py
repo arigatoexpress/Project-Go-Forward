@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Render a PII-free Weekly THO KPI & Lead SLA digest (COD-250).
 
-Reads only aggregate counts and timings from ``tho_analytics.v_kpi_weekly`` and
-``tho_analytics.lead_sla_daily`` (or an offline JSON fixture). Never reads raw
-lead names, emails, phones, or SSNs, never sends emails/messages, and never
-mutates BigQuery or Firestore.
+Reads only the aggregate columns this digest prints, from
+``tho_analytics.v_kpi_weekly`` and ``tho_analytics.lead_sla_daily`` (or an
+offline JSON fixture). Refuses nested PII keys and email, phone, or SSN-shaped
+values. Never sends emails or messages, and never mutates BigQuery or Firestore.
 """
 
 from __future__ import annotations
@@ -59,7 +59,39 @@ _REQUIRED_SLA_KEYS = frozenset(
 )
 
 _BQ_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_TIMESTAMP_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$"
+)
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
+_PHONE_RE = re.compile(r"(?<!\d)(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}(?!\d)")
+_PII_VALUE_RES = (_EMAIL_RE, _SSN_RE, _PHONE_RE)
 _STALE_MIRROR_HOURS = 30
+_WEEKLY_COLUMNS = (
+    "week_start_mt",
+    "leads",
+    "leads_contacted",
+    "leads_uncontacted",
+    "first_contact_min_p50",
+    "first_contact_min_p90",
+    "share_contacted_within_15m",
+    "appointments_requested",
+    "callbacks_requested",
+    "qualified_leads",
+    "contracts",
+    "paid_or_tagged_leads",
+    "ad_cost_usd",
+    "ad_cost_per_lead_usd",
+)
+_SLA_COLUMNS = (
+    "checked_at",
+    "waiting_over_2h",
+    "waiting_over_24h",
+    "unassigned_waiting",
+    "oldest_wait_hours",
+    "mirror_age_hours",
+)
 
 
 def _validate_identifier(value: str, *, label: str) -> str:
@@ -68,14 +100,55 @@ def _validate_identifier(value: str, *, label: str) -> str:
     return value
 
 
+def _scan_pii(value: Any) -> tuple[set[str], bool]:
+    """Return blocklisted keys and whether any string looks like contact PII."""
+    keys: set[str] = set()
+    leaked_value = False
+    if isinstance(value, dict):
+        for key, child in value.items():
+            normalized = str(key).strip().lower()
+            if normalized in _PII_KEYS:
+                keys.add(normalized)
+            child_keys, child_leaked = _scan_pii(child)
+            keys |= child_keys
+            leaked_value = leaked_value or child_leaked
+    elif isinstance(value, list):
+        for child in value:
+            child_keys, child_leaked = _scan_pii(child)
+            keys |= child_keys
+            leaked_value = leaked_value or child_leaked
+    elif isinstance(value, str) and any(pattern.search(value) for pattern in _PII_VALUE_RES):
+        leaked_value = True
+    return keys, leaked_value
+
+
 def _reject_pii(rows: list[dict[str, Any]], *, source: str) -> None:
     for idx, row in enumerate(rows):
         if not isinstance(row, dict):
             raise ValueError(f"{source}[{idx}] must be an object")
-        lowered = {str(k).strip().lower() for k in row}
-        leaked = sorted(_PII_KEYS & lowered)
-        if leaked:
-            raise ValueError(f"Refusing {source}[{idx}]: forbidden PII key(s) {leaked}")
+        leaked_keys, leaked_value = _scan_pii(row)
+        if leaked_keys:
+            raise ValueError(
+                f"Refusing {source}[{idx}]: forbidden PII key(s) {sorted(leaked_keys)}"
+            )
+        if leaked_value:
+            raise ValueError(f"Refusing {source}[{idx}]: forbidden PII value")
+
+
+def _require_temporal(value: Any, *, field: str) -> str:
+    """Accept a date or timestamp. Refuse free text without echoing the value."""
+    if isinstance(value, str):
+        text = value.strip()
+        if _DATE_RE.fullmatch(text) or _TIMESTAMP_RE.fullmatch(text):
+            return text
+    raise ValueError(f"{field} must be a date or timestamp")
+
+
+def _parse_number(text: str) -> float:
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        raise ValueError("metric is not a number") from None
 
 
 def _to_int(value: Any) -> int | None:
@@ -86,7 +159,7 @@ def _to_int(value: Any) -> int | None:
     text = str(value).strip()
     if not text:
         return None
-    return int(float(text))
+    return int(_parse_number(text))
 
 
 def _to_float(value: Any) -> float | None:
@@ -97,7 +170,7 @@ def _to_float(value: Any) -> float | None:
     text = str(value).strip()
     if not text:
         return None
-    return float(text)
+    return _parse_number(text)
 
 
 def _fmt_int(value: Any) -> str:
@@ -132,29 +205,30 @@ def render_digest(
     if not isinstance(sla_rows, list):
         raise ValueError("sla_rows must be a list")
 
+    generated = _require_temporal(generated_at, field="generated_at")
     _reject_pii(weekly_rows, source="weekly_rows")
     _reject_pii(sla_rows, source="sla_rows")
 
+    weekly_dates: list[str] = []
     for idx, row in enumerate(weekly_rows):
         missing = sorted(_REQUIRED_WEEKLY_KEYS - set(row))
         if missing:
             raise ValueError(f"weekly_rows[{idx}] missing required keys: {missing}")
+        weekly_dates.append(_require_temporal(row.get("week_start_mt"), field="week_start_mt"))
 
+    sla_checked: list[str] = []
     for idx, row in enumerate(sla_rows):
         missing = sorted(_REQUIRED_SLA_KEYS - set(row))
         if missing:
             raise ValueError(f"sla_rows[{idx}] missing required keys: {missing}")
+        sla_checked.append(_require_temporal(row.get("checked_at"), field="checked_at"))
 
-    ordered_weekly = sorted(
-        weekly_rows,
-        key=lambda r: str(r.get("week_start_mt") or ""),
-        reverse=True,
-    )
+    ordered_indexes = sorted(range(len(weekly_rows)), key=lambda i: weekly_dates[i], reverse=True)
 
     lines: list[str] = [
         "# Texas Home Outlet — Weekly KPI & Lead SLA Digest (COD-250)",
         "",
-        f"> **READ-ONLY / PII-FREE SNAPSHOT** — Generated: `{generated_at}`",
+        f"> **READ-ONLY / PII-FREE SNAPSHOT** — Generated: `{generated}`",
         "> Sources: `tho_analytics.v_kpi_weekly` & `tho_analytics.lead_sla_daily`",
         "> Missing or unconfigured metrics render as `—` (`NULL`), never `0`.",
         "",
@@ -167,7 +241,9 @@ def render_digest(
         lines.append("- **Status:** `UNKNOWN` — no `lead_sla_daily` rows supplied.")
         caveats.append("Lead SLA status is UNKNOWN (no `lead_sla_daily` snapshots available).")
     else:
-        latest_sla = max(sla_rows, key=lambda r: str(r.get("checked_at") or ""))
+        latest_idx = max(range(len(sla_rows)), key=lambda i: sla_checked[i])
+        latest_sla = sla_rows[latest_idx]
+        checked_at = sla_checked[latest_idx]
         over_2h = _to_int(latest_sla.get("waiting_over_2h"))
         over_24h = _to_int(latest_sla.get("waiting_over_24h"))
         unassigned = _to_int(latest_sla.get("unassigned_waiting"))
@@ -195,7 +271,7 @@ def render_digest(
             [
                 "| Checked At (UTC) | State | Waiting >2h | Waiting >24h | Unassigned | Oldest Wait | Mirror Age |",
                 "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
-                f"| `{latest_sla.get('checked_at')}` | `{sla_state}` | "
+                f"| `{checked_at}` | `{sla_state}` | "
                 f"{_fmt_int(over_2h)} | {_fmt_int(over_24h)} | {_fmt_int(unassigned)} | "
                 f"{_fmt_int(oldest_h)}h | {_fmt_int(mirror_age)}h |",
             ]
@@ -214,7 +290,8 @@ def render_digest(
     zero_contact_weeks = 0
     null_contracts_only = True
     null_ad_cost_only = True
-    for row in ordered_weekly:
+    for idx in ordered_indexes:
+        row = weekly_rows[idx]
         leads = _to_int(row.get("leads"))
         contacted = _to_int(row.get("leads_contacted"))
         if leads and contacted == 0:
@@ -225,7 +302,7 @@ def render_digest(
             null_ad_cost_only = False
 
         lines.append(
-            f"| `{row.get('week_start_mt')}` | "
+            f"| `{weekly_dates[idx]}` | "
             f"{_fmt_int(leads)} | "
             f"{_fmt_int(contacted)} | "
             f"{_fmt_int(row.get('leads_uncontacted'))} | "
@@ -298,10 +375,11 @@ def fetch_from_bigquery(
         raise ValueError("sla_limit must be between 1 and 90")
 
     weekly_sql = (
-        f"SELECT * FROM `{sp}.{ds}.v_kpi_weekly` " f"ORDER BY week_start_mt DESC LIMIT {int(weeks)}"
+        f"SELECT {', '.join(_WEEKLY_COLUMNS)} FROM `{sp}.{ds}.v_kpi_weekly` "
+        f"ORDER BY week_start_mt DESC LIMIT {int(weeks)}"
     )
     sla_sql = (
-        f"SELECT * FROM `{sp}.{ds}.lead_sla_daily` "
+        f"SELECT {', '.join(_SLA_COLUMNS)} FROM `{sp}.{ds}.lead_sla_daily` "
         f"ORDER BY checked_at DESC LIMIT {int(sla_limit)}"
     )
     return _run_bq_json(weekly_sql, billing_project=bp), _run_bq_json(sla_sql, billing_project=bp)
