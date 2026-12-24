@@ -46,7 +46,12 @@ jobs:
         if: matrix.ecosystem == 'backend'
         run: |
           set +e
+          # GHSA-rr9w-vmjp-9cg9 (Pillow ImageMath INT32_MIN/-1 SIGFPE): unreachable — the
+          # app never imports PIL.ImageMath (pinned by tests/test_pillow_ghsa_reachability.py)
+          # and no fixed Pillow release exists yet. REMOVE this ignore when Pillow > 13.0.0
+          # ships the fix (Pillow#10641).
           python -m pip_audit -r requirements.txt -r requirements-dev.txt \
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9 \
             > "$RUNNER_TEMP/dependency-audit.txt" 2>&1
           status=$?
           cat "$RUNNER_TEMP/dependency-audit.txt"

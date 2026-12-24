@@ -1,8 +1,14 @@
-"""Dependency-audit workflows fail on new findings, with zero exceptions.
+"""Dependency-audit workflows fail on new findings, with exactly one documented exception.
 
-The single historical exception (ADK-capped GHSA-xcq7-p3pf-p88h) was removed
-2026-11-13 when ADK 2.14.1 admitted the OpenTelemetry 1.45.1+ fix. These tests
-now pin the invariant that NO advisory is ignored in either workflow.
+The historical ADK exception (GHSA-xcq7-p3pf-p88h) was removed 2026-11-13 when
+ADK 2.14.1 admitted the OpenTelemetry 1.45.1+ fix, giving a true zero-exception
+invariant. On 2026-12-23 a new documented exception was added for Pillow's
+ImageMath SIGFPE (GHSA-rr9w-vmjp-9cg9): the vulnerable code path is provably
+unreachable (tests/test_pillow_ghsa_reachability.py pins that no module imports
+PIL.ImageMath) and no fixed Pillow release exists yet. These tests now pin that
+EXACTLY this one advisory is ignored in both workflows — any additional or
+different ignore fails the suite. Remove the exception (and restore the
+zero-ignore assertions) when Pillow ships the fix.
 """
 
 import os
@@ -75,7 +81,8 @@ def test_backend_audits_run_without_advisory_exceptions():
 
     for script in scripts:
         assert "-r requirements.txt -r requirements-dev.txt" in script
-        assert "--ignore-vuln" not in script
+        assert script.count("--ignore-vuln") == 1
+        assert "--ignore-vuln GHSA-rr9w-vmjp-9cg9" in script
 
 
 def test_pr_backend_audit_propagates_failure_and_records_arguments(tmp_path):
@@ -95,7 +102,8 @@ python() {
     calls = (tmp_path / "calls.txt").read_text().splitlines()
     assert len(calls) == 1
     assert calls[0].startswith("-m pip_audit -r requirements.txt")
-    assert "--ignore-vuln" not in calls[0]
+    assert calls[0].count("--ignore-vuln") == 1
+    assert "--ignore-vuln GHSA-rr9w-vmjp-9cg9" in calls[0]
 
 
 def test_pr_frontend_audit_propagates_failure(tmp_path):
@@ -145,7 +153,8 @@ pip-audit() {
     assert "mock scheduled backend audit" in (tmp_path / "summary.md").read_text()
     calls = (tmp_path / "calls.txt").read_text()
     assert "-r requirements.txt -r requirements-dev.txt" in calls
-    assert "--ignore-vuln" not in calls
+    assert calls.count("--ignore-vuln") == 1
+    assert "--ignore-vuln GHSA-rr9w-vmjp-9cg9" in calls
 
 
 def test_scheduled_npm_audit_checks_both_projects_and_propagates_failure(tmp_path):
