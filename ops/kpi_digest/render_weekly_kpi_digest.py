@@ -64,9 +64,10 @@ _TIMESTAMP_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$"
 )
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
-_SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
-_PHONE_RE = re.compile(r"(?<!\d)(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}(?!\d)")
-_PII_VALUE_RES = (_EMAIL_RE, _SSN_RE, _PHONE_RE)
+_SSN_RE = re.compile(r"\b\d{3}-?\d{2}-?\d{4}\b")
+_PHONE_RE = re.compile(r"(?<!\d)(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]?\d{3}[-.\s]?\d{4}(?!\d)")
+_UNSEPARATED_NUMERIC_PII_RE = re.compile(r"(?<!\d)\d{9,11}(?!\d)")
+_PII_VALUE_RES = (_EMAIL_RE, _SSN_RE, _PHONE_RE, _UNSEPARATED_NUMERIC_PII_RE)
 _STALE_MIRROR_HOURS = 30
 _WEEKLY_COLUMNS = (
     "week_start_mt",
@@ -100,8 +101,13 @@ def _validate_identifier(value: str, *, label: str) -> str:
     return value
 
 
+def _looks_like_unseparated_numeric_pii(value: int) -> bool:
+    """True for 9-digit SSN-shaped or 10/11-digit phone-shaped integers."""
+    return len(str(abs(value))) in {9, 10, 11}
+
+
 def _scan_pii(value: Any) -> tuple[set[str], bool]:
-    """Return blocklisted keys and whether any string looks like contact PII."""
+    """Return blocklisted keys and whether any value looks like contact PII."""
     keys: set[str] = set()
     leaked_value = False
     if isinstance(value, dict):
@@ -117,6 +123,10 @@ def _scan_pii(value: Any) -> tuple[set[str], bool]:
             child_keys, child_leaked = _scan_pii(child)
             keys |= child_keys
             leaked_value = leaked_value or child_leaked
+    elif isinstance(value, bool):
+        return keys, leaked_value
+    elif isinstance(value, int) and _looks_like_unseparated_numeric_pii(value):
+        leaked_value = True
     elif isinstance(value, str) and any(pattern.search(value) for pattern in _PII_VALUE_RES):
         leaked_value = True
     return keys, leaked_value

@@ -165,6 +165,44 @@ def test_rejects_pii_shaped_free_text_columns_without_echoing_values() -> None:
     assert "555-010-0199" not in str(exc.value)
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("leads", "5550100199"),
+        ("leads", 5550100199),
+        ("leads", "15550100199"),
+        ("leads", 15550100199),
+        ("leads", "123456789"),
+        ("leads", 123456789),
+        ("comments", "5550100199"),
+    ],
+)
+def test_rejects_unseparated_ssn_or_phone_numeric_values(field: str, value: str | int) -> None:
+    weekly = _sample_weekly()
+    weekly[0][field] = value
+    with pytest.raises(ValueError, match="forbidden PII value") as exc:
+        render_digest(weekly, _sample_sla(), generated_at="2026-12-14T15:50:00Z")
+    assert str(value) not in str(exc.value)
+
+    sla = _sample_sla()
+    sla[0]["waiting_over_2h"] = value
+    with pytest.raises(ValueError, match="forbidden PII value") as sla_exc:
+        render_digest(_sample_weekly(), sla, generated_at="2026-12-14T15:50:00Z")
+    assert str(value) not in str(sla_exc.value)
+
+
+def test_real_kpi_metrics_still_render_after_numeric_pii_hardening() -> None:
+    md = render_digest(_sample_weekly(), _sample_sla(), generated_at="2026-12-14T15:50:00Z")
+    assert "| `2026-12-07` | 14 | 0 | 14 | — | — | 0.0% | 1 | 1 | 1 | — | 1 | — | — |" in md
+    assert (
+        "| `2026-11-02` | 8 | 8 | 0 | 2810.8 | 8604.2 | 12.5% | 0 | 1 | 0 | 2 | 0 | $120.50 | $15.06 |"
+        in md
+    )
+    assert "47 reachable lead(s) still marked `new`" in md
+    assert "5550100199" not in md
+    assert "123456789" not in md
+
+
 def test_unparsed_metric_error_does_not_echo_the_cell() -> None:
     weekly = _sample_weekly()
     weekly[0]["leads"] = "not-a-number"
